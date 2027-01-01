@@ -25,12 +25,12 @@ def closes(rows): return [float(r[4]) for r in rows]
 def scan():
     now=get('time')['serverTime']
     print('Binance UTC',datetime.datetime.fromtimestamp(now/1000,datetime.timezone.utc))
-    info={r['symbol']:r for r in get('exchangeInfo',symbols=json.dumps(SYMBOLS))['symbols']}
-    books={r['symbol']:r for r in get('ticker/bookTicker',symbols=json.dumps(SYMBOLS))}
-    stats={r['symbol']:r for r in get('ticker/24hr',symbols=json.dumps(SYMBOLS))}
     candidates=[]
     for s in SYMBOLS:
         try:
+            info={s:get('exchangeInfo',symbol=s)['symbols'][0]}
+            books={s:get('ticker/bookTicker',symbol=s)}
+            stats={s:get('ticker/24hr',symbol=s)}
             if info[s]['status']!='TRADING' or not info[s].get('isSpotTradingAllowed'): raise ValueError('spot unavailable')
             bid,ask=float(books[s]['bidPrice']),float(books[s]['askPrice'])
             if not 0<bid<=ask: raise ValueError('invalid book')
