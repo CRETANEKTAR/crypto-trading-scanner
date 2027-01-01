@@ -1,0 +1,31 @@
+name: Binance connectivity test
+on:
+  push:
+    paths:
+      - '.github/workflows/binance-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check public market data
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.parse, datetime
+          base = 'https://data-api.binance.vision/api/v3/'
+          def get(path, **params):
+              with urllib.request.urlopen(base+path+'?'+urllib.parse.urlencode(params), timeout=15) as r:
+                  return json.load(r)
+          now = get('time')['serverTime']
+          print('Server UTC:', datetime.datetime.fromtimestamp(now/1000, datetime.timezone.utc))
+          for coin in 'BTC ETH SOL BNB XRP LINK AVAX ADA'.split():
+              symbol = coin+'USDC'
+              print(symbol, get('ticker/bookTicker', symbol=symbol))
+              for interval, ms in [('1h',3600000),('4h',14400000),('1d',86400000)]:
+                  rows = [r for r in get('klines',symbol=symbol,interval=interval,limit=250) if r[6]<now]
+                  assert len(rows)>=200 and now-rows[-1][6]<=ms and all(b[0]-a[0]==ms for a,b in zip(rows,rows[1:])), 'Missing or stale candles'
+                  print(interval,len(rows),'closed candles', 'last close UTC',datetime.datetime.fromtimestamp(rows[-1][6]/1000,datetime.timezone.utc))
+          PY
