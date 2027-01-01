@@ -4,17 +4,49 @@ on:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
   push:
+    branches:
+      - main
     paths:
       - '.github/workflows/scheduled-scanner.yml'
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: scheduled-swing-scanner
   cancel-in-progress: false
 jobs:
   scan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 scanner.py
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Validate code and paper safeguards
+        run: |
+          python3 -m py_compile scanner.py paper_engine.py
+          python3 paper_engine.py --self-test
+      - name: Scan and update simulated positions
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            python3 paper_engine.py --heartbeat
+          else
+            python3 paper_engine.py
+          fi
+      - name: Persist demo ledger before any notification
+        run: |
+          if ! git diff --quiet -- paper_state.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- paper_state.json
+            git commit -m "Update simulated paper ledger"
+            git push origin HEAD:main
+          elif [ -f "$RUNNER_TEMP/paper-alert.txt" ]; then
+            echo "Alert without a committed state change; refusing delivery"
+            exit 1
+          fi
+      - name: Send new paper notification
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 paper_engine.py --send
