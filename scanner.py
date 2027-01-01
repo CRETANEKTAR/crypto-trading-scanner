@@ -26,38 +26,51 @@ def scan():
     now=get('time')['serverTime']
     print('Binance UTC',datetime.datetime.fromtimestamp(now/1000,datetime.timezone.utc))
     candidates=[]
+    blockers=[]
+    checked=0
     for s in SYMBOLS:
         try:
             info={s:get('exchangeInfo',symbol=s)['symbols'][0]}
-            books={s:get('ticker/bookTicker',symbol=s)}
             stats={s:get('ticker/24hr',symbol=s)}
             if info[s]['status']!='TRADING' or not info[s].get('isSpotTradingAllowed'): raise ValueError('spot unavailable')
-            bid,ask=float(books[s]['bidPrice']),float(books[s]['askPrice'])
-            if not 0<bid<=ask: raise ValueError('invalid book')
-            spread=(ask-bid)/ask
             liquidity=float(stats[s]['quoteVolume'])
-            if spread>0.001 or liquidity<1000000: raise ValueError('spread or liquidity filter')
+            if liquidity<1000000:
+                checked+=1
+                print(s,'WAIT liquidity filter')
+                continue
             d,f,h=[candles(s,i,m,now) for i,m in [('1d',86400000),('4h',14400000),('1h',3600000)]]
+            book=get('ticker/bookTicker',symbol=s)
+            observed=get('time')['serverTime']
+            bid,ask=float(book['bidPrice']),float(book['askPrice'])
+            if not 0<bid<=ask or observed-now>180000: raise ValueError('invalid or stale quote')
+            spread=(ask-bid)/ask
+            if spread>0.001:
+                checked+=1
+                print(s,'WAIT spread filter')
+                continue
             dc,fc,hc=map(closes,(d,f,h))
             strength=rsi(hc)
             volume=float(h[-1][5])/statistics.mean(float(r[5]) for r in h[-21:-1])
             support=min(float(r[3]) for r in h[-11:-1])
             resistance=max(float(r[2]) for r in h[-25:-1])
             bullish=dc[-1]>ema(dc,20)>ema(dc,50) and fc[-1]>ema(fc,20)>ema(fc,50)
-            entry=ask
+            entry=ask*1.001  # conservative simulated entry friction
             stop=support
             target=max(float(r[2]) for r in f[-61:-1])
             fee=.001
-            risk=entry-stop+fee*(entry+stop)
-            reward=target-entry-fee*(entry+target)
-            confirmed=hc[-1]>resistance and hc[-2]<=resistance and 50<=strength<=70 and volume>=1.2 and entry<=hc[-1]*1.003
+            risk=entry-stop*.999+fee*(entry+stop*.999)
+            reward=target*.999-entry-fee*(entry+target*.999)
+            confirmed=hc[-1]>resistance and hc[-2]<=resistance and 50<=strength<=70 and volume>=1.2 and entry<=hc[-1]*1.003 and entry>=resistance and observed-h[-1][6]<=20*60000
             rr=reward/risk if risk>0 else 0
             valid=bullish and confirmed and stop<entry<target and rr>=2
             print(s,'candidate' if valid else 'WAIT','RSI',round(strength,2),'volume ratio',round(volume,2),'spread',spread,'quote volume',liquidity,'RR',round(rr,2))
+            checked+=1
             if valid:
-                candidates.append(dict(symbol=s,entry=entry,stop=stop,target=target,rr=rr,fee_assumption=fee,paper_position=min(150,5*entry/risk),real_position=min(60,1.92*entry/risk),hour_close=h[-1][6]))
+                candidates.append(dict(symbol=s,entry=entry,stop=stop,target=target,rr=rr,fee_assumption=fee,risk_per_unit=risk,reward_per_unit=reward,hour_close=h[-1][6],observed_ms=observed,rsi=strength,relative_volume=volume,spread=spread))
         except Exception as e:
+            blockers.append(s)
             print(s,'WAIT data blocker',type(e).__name__,str(e))
-    print('VALIDATION ONLY; no alerts or orders; fee and portfolio state unverified')
-    print(json.dumps(sorted(candidates,key=lambda x:x['rr'],reverse=True)))
+    ranked=sorted(candidates,key=lambda x:x['rr'],reverse=True)
+    print('Read-only analysis:',checked,'verified or excluded;',len(blockers),'data blockers;',len(ranked),'candidates')
+    return ranked,blockers
 if __name__=='__main__': scan()
