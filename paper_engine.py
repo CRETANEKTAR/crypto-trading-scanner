@@ -171,7 +171,7 @@ def run(heartbeat=False):
                        f"Completed {len(s['history'])}/{MAX_TRADES}. No actual trade.")
         if len(s["history"])>=MAX_TRADES:
             message.append("Initial paper trial completed. New entries paused pending review.")
-    if not s["open"] and not blockers and candidates and len(s["history"])<MAX_TRADES:
+    if not heartbeat and not s["open"] and not blockers and candidates and len(s["history"])<MAX_TRADES:
         # Refresh the top ranked candidate's actual book before opening.
         c=dict(candidates[0])
         fx,fxpair=eur_quote()
