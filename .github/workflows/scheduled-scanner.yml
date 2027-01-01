@@ -22,11 +22,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
-      - name: Validate code and paper safeguards
+      - name: Validate paper and real-candidate safeguards
         run: |
           python3 -m py_compile scanner.py paper_engine.py
           python3 paper_engine.py --self-test
-      - name: Scan and update simulated positions
+      - name: Scan market and prepare separate portfolio alerts
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             python3 paper_engine.py --heartbeat
@@ -45,7 +45,7 @@ jobs:
             echo "Alert without a committed state change; refusing delivery"
             exit 1
           fi
-      - name: Send new paper notification
+      - name: Send new trading-candidate notification
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
