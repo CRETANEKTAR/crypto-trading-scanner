@@ -1,4 +1,4 @@
-"""Paper-only swing trial. No authenticated Binance requests or real orders."""
+"""Paper trial and informational real-money candidates. No authenticated Binance requests or real orders."""
 import json
 import math
 import os
@@ -24,6 +24,10 @@ WEEK_CAP=15.0
 DRAWDOWN=50.0
 MAX_TRADES=5
 MINUTE=60000
+REAL_MIN=40.0
+REAL_MAX=60.0
+REAL_RISK=1.92
+REAL_WEEK_CAP=5.76
 
 def timestamp(ms):
     return datetime.fromtimestamp(ms/1000,timezone.utc).astimezone(GREECE).strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -93,6 +97,37 @@ def make_position(s,c,fx,now):
     qty=size*fx/entry
     return {**c,"entry_ms":now,"next_ms":now//MINUTE*MINUTE,"fx":fx,"size_eur":size,"qty":qty,
             "risk_eur":qty*loss/fx,"reward_eur":qty*gain/fx,"rr":gain/loss}
+
+def real_preview(s,c,now):
+    # Only public market data and configured limits are used. No account data,
+    # balances, fills or actual losses are inferred or written to this public repo.
+    if c["hour_close"]<=s.get("last_real_candidate_hour",0) or not 0<=now-c["hour_close"]<=20*MINUTE:
+        return None
+    entry,stop,target=(c[k] for k in ("entry","stop","target"))
+    loss,gain=risk_terms(entry,stop,target)
+    if not all(math.isfinite(x) for x in (entry,stop,target,loss,gain)) or not 0<stop<entry<target or loss<=0 or gain/loss<2:
+        return None
+    size=math.floor(min(REAL_MAX,REAL_RISK*entry/loss)*100)/100
+    if size<REAL_MIN:
+        return None
+    qty=size/entry
+    return {**c,"size_usdc":size,"qty_estimate":qty,"risk_usdc":qty*loss,"reward_usdc":qty*gain,
+            "rr":gain/loss,"target_fees_usdc":qty*FEE*(entry+target*(1-SLIP)),
+            "stop_fees_usdc":qty*FEE*(entry+stop*(1-SLIP))}
+
+def real_message(p,now,completed):
+    return (
+        f"REAL-MONEY CANDIDATE {p['symbol']} — WAIT FOR MANUAL ACCOUNT CHECK / APPROVAL\n"
+        f"Observed {timestamp(now)}; 1H close {timestamp(p['hour_close'])}\n"
+        f"Indicative entry {p['entry']:.8g} | Stop trigger {p['stop']:.8g} | Target trigger {p['target']:.8g} USDC\n"
+        f"Illustrative position {p['size_usdc']:.2f} USDC; estimated base quantity {p['qty_estimate']:.8g} before exchange rounding.\n"
+        f"Planned loss {p['risk_usdc']:.2f} USDC; potential net gain {p['reward_usdc']:.2f} USDC; R/R {p['rr']:.2f}:1.\n"
+        f"Estimated fees at stop {p['stop_fees_usdc']:.3f}, at target {p['target_fees_usdc']:.3f} USDC (0.1% each side; 0.1% modeled friction each side). Gaps and slippage may exceed planned loss.\n"
+        f"RSI14 {p['rsi']:.2f}, relative volume {p['relative_volume']:.2f}x; bullish daily/4H and hourly breakout.\n"
+        f"Expires {timestamp(p['hour_close']+20*MINUTE)} or earlier if entry/conditions change. Source https://data-api.binance.vision/api/v3/.\n"
+        f"Account state UNVERIFIED. Confirm available USDC incl. fees, no other open position, actual fees and exchange minimums/rounding, and weekly realized losses plus planned risk no more than {REAL_WEEK_CAP:.2f} USDC. Recalculate after price changes; require net R/R >=2 and risk <=1.92. Otherwise WAIT.\n"
+        f"Paper trial {completed}/{MAX_TRADES}; strategy not proven. Spot only, no leverage. No order has been placed."
+    )
 
 def exit_for_bar(p,row):
     start=int(row[0]); op,hi,lo=map(float,row[1:4])
@@ -171,31 +206,45 @@ def run(heartbeat=False):
                        f"Completed {len(s['history'])}/{MAX_TRADES}. No actual trade.")
         if len(s["history"])>=MAX_TRADES:
             message.append("Initial paper trial completed. New entries paused pending review.")
-    if not heartbeat and not s["open"] and not blockers and candidates and len(s["history"])<MAX_TRADES:
-        # Refresh the top ranked candidate's actual book before opening.
+    if not heartbeat and not blockers and candidates:
+        # Recheck the highest ranked candidate once; both portfolios use the
+        # identical refreshed market quote. Their state/eligibility is separate.
         c=dict(candidates[0])
-        fx,fxpair=eur_quote()
         b=scanner.get("ticker/bookTicker",symbol=c["symbol"])
         now=scanner.get("time")["serverTime"]
         bid,ask=float(b["bidPrice"]),float(b["askPrice"])
         if 0<bid<=ask and (ask-bid)/ask<=.001 and abs(ask*(1+SLIP)/c["entry"]-1)<=.001:
             c["entry"]=ask*(1+SLIP)
             c["observed_ms"]=now
-            p=make_position(s,c,fx,now)
-            if p:
-                s["open"]=p
-                s["last_signal_hour"]=p["hour_close"]
-                fees=p["qty"]*FEE*(p["entry"]+p["target"]*(1-SLIP))/fx
-                message.append(
-                    f"PAPER BUY CANDIDATE {p['symbol']} — simulation recorded, NOT a real order\n"
-                    f"Observed {timestamp(now)}; 1H close {timestamp(p['hour_close'])}\n"
-                    f"Entry {p['entry']:.8g} | Stop trigger {p['stop']:.8g} | Target trigger {p['target']:.8g} USDC\n"
-                    f"Paper position EUR {p['size_eur']:.2f}; risk EUR {p['risk_eur']:.2f}; reward EUR {p['reward_eur']:.2f}; R/R {p['rr']:.2f}:1\n"
-                    f"Target-case fees EUR {fees:.2f} (assumed 0.1% per side); modeled 0.1% slippage per side. Gaps may exceed risk.\n"
-                    f"RSI14 {p['rsi']:.2f}, relative volume {p['relative_volume']:.2f}x; bullish daily/4H and hourly breakout.\n"
-                    f"Expiration {timestamp(p['hour_close']+20*MINUTE)}. Source Binance Spot https://data-api.binance.vision/api/v3/; FX {fxpair}, fixed at entry for simulation.\n"
-                    "REAL MONEY: NOT ACTIONABLE. Account state and fees unverified; finish paper trial and review first."
-                )
+            # A real candidate is a market-data preview, not confirmation of
+            # account eligibility. Deduplication records only the candle ID.
+            real=real_preview(s,c,now)
+            if real:
+                message.append(real_message(real,now,len(s["history"])))
+                s["last_real_candidate_hour"]=real["hour_close"]
+            if not s["open"] and len(s["history"])<MAX_TRADES:
+                try:
+                    fx,fxpair=eur_quote()
+                except Exception as e:
+                    # An unavailable EUR conversion blocks paper sizing only.
+                    fx=0
+                    fxpair=""
+                    print("Paper conversion unavailable",type(e).__name__)
+                p=make_position(s,c,fx,now)
+                if p:
+                    s["open"]=p
+                    s["last_signal_hour"]=p["hour_close"]
+                    fees=p["qty"]*FEE*(p["entry"]+p["target"]*(1-SLIP))/fx
+                    message.append(
+                        f"PAPER BUY CANDIDATE {p['symbol']} — simulation recorded, NOT a real order\n"
+                        f"Observed {timestamp(now)}; 1H close {timestamp(p['hour_close'])}\n"
+                        f"Entry {p['entry']:.8g} | Stop trigger {p['stop']:.8g} | Target trigger {p['target']:.8g} USDC\n"
+                        f"Paper position EUR {p['size_eur']:.2f}; risk EUR {p['risk_eur']:.2f}; reward EUR {p['reward_eur']:.2f}; R/R {p['rr']:.2f}:1\n"
+                        f"Target-case fees EUR {fees:.2f} (assumed 0.1% per side); modeled 0.1% slippage per side. Gaps may exceed risk.\n"
+                        f"RSI14 {p['rsi']:.2f}, relative volume {p['relative_volume']:.2f}x; bullish daily/4H and hourly breakout.\n"
+                        f"Expiration {timestamp(p['hour_close']+20*MINUTE)}. Source Binance Spot https://data-api.binance.vision/api/v3/; FX {fxpair}, fixed at entry for simulation.\n"
+                        "Paper portfolio only; no live order."
+                    )
     if heartbeat:
         try:
             fx,fxpair=eur_quote()
@@ -206,8 +255,8 @@ def run(heartbeat=False):
         message.insert(0,"SCANNER SETUP TEST — not a trade signal.\n"
                        f"Market scan: {8-len(blockers)}/8 checked or filtered; {len(blockers)} data blockers; "
                        f"{len(candidates)} technical candidates. {fx_status}.\n"
-                       "15-minute scheduled paper testing; no real orders. "
-                       "Alerts only for new simulated positions or exits after this test.")
+                       "15-minute scheduled paper testing and separate informational real-money candidates are configured. "
+                       "Real account status is unverified; manual checks and approval required. No real orders.")
         s["last_setup_test_ms"]=now
     if json.dumps(s,sort_keys=True)!=before:
         persist(s)
@@ -244,7 +293,16 @@ def self_test():
     assert exit_for_bar(p,[now+MINUTE,100,107,99,106])[1]=="target"
     assert exit_for_bar(p,[now+MINUTE,100,105,99,104]) is None
     assert exit_for_bar({**p,"entry_ms":now+1},[now,100,107,99,106]) is None
-    print("Paper risk, expiry, one-position, duplicate, drawdown, five-trade and exit tests passed")
+    r=real_preview(s,c,now)
+    assert r and REAL_MIN<=r["size_usdc"]<=REAL_MAX and r["risk_usdc"]<=REAL_RISK and r["rr"]>=2
+    t=deepcopy(s);t["last_real_candidate_hour"]=c["hour_close"]
+    assert real_preview(t,c,now) is None
+    assert real_preview(s,c,now+3600000) is None
+    assert real_preview(s,{**c,"stop":90.0,"target":130.0},now) is None  # below minimum position
+    assert real_preview(s,{**c,"target":101.0},now) is None
+    t=deepcopy(s);t["open"]=p
+    assert real_preview(t,c,now) is not None  # independent of paper position
+    print("Paper safeguards and real-candidate sizing, expiry, independence and duplicate tests passed")
 
 if __name__=="__main__":
     if "--self-test" in sys.argv:
