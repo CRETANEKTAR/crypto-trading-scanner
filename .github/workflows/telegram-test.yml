@@ -1,0 +1,34 @@
+name: Telegram notification test
+on:
+  push:
+    paths:
+      - '.github/workflows/telegram-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send test notification
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.parse
+          token = os.environ.get('BOT_TOKEN')
+          chat = os.environ.get('CHAT_ID')
+          if not token or not chat:
+              raise SystemExit('Missing Telegram repository secret')
+          data = urllib.parse.urlencode({'chat_id':chat,'text':'Crypto Trading Scanner: Telegram connection test successful. No trade signal or order.'}).encode()
+          try:
+              with urllib.request.urlopen('https://api.telegram.org/bot'+token+'/sendMessage', data=data, timeout=15) as response:
+                  result = json.load(response)
+          except Exception as exc:
+              raise SystemExit('Telegram request failed: '+type(exc).__name__+' status '+str(getattr(exc,'code','unknown'))) from None
+          if not result.get('ok'):
+              raise SystemExit('Telegram rejected notification')
+          print('Telegram accepted test notification.')
+          PY
